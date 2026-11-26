@@ -974,6 +974,48 @@ export function validateAnalyzeToken(
   return null;
 }
 
+const ANALYZE_ROOT_ENV = 'GITNEXUS_ANALYZE_ROOT';
+
+const isWithin = (root: string, target: string): boolean =>
+  target === root || target.startsWith(root.endsWith(path.sep) ? root : root + path.sep);
+
+/**
+ * Confine the local "path" of POST /api/analyze to GITNEXUS_ANALYZE_ROOT when
+ * that is set. Returns an { status, error } to send, or null when the path is
+ * allowed (or no root is configured, which keeps the old behaviour).
+ *
+ * The lexical check runs first so a path outside the root is never touched on
+ * disk; realpath then catches symlinks inside the root that point outside it.
+ */
+export async function checkAnalyzeRoot(
+  localPath: string,
+  field = 'path',
+  rootSetting: string | undefined = process.env[ANALYZE_ROOT_ENV],
+): Promise<{ status: number; error: string } | null> {
+  const rootValue = rootSetting?.trim();
+  if (!rootValue) return null;
+  const outside = { status: 403, error: `"${field}" is outside ${ANALYZE_ROOT_ENV}` };
+  if (!path.isAbsolute(rootValue)) {
+    return { status: 500, error: `${ANALYZE_ROOT_ENV} must be an absolute path` };
+  }
+  const root = path.resolve(rootValue);
+  const target = path.resolve(localPath);
+  if (!isWithin(root, target)) return outside;
+  let realRoot: string;
+  try {
+    realRoot = await fs.realpath(root);
+  } catch {
+    return { status: 500, error: `${ANALYZE_ROOT_ENV} does not exist` };
+  }
+  let realTarget: string;
+  try {
+    realTarget = await fs.realpath(target);
+  } catch {
+    return { status: 400, error: `"${field}" does not exist` };
+  }
+  return isWithin(realRoot, realTarget) ? null : outside;
+}
+
 export const createServer = async (port: number, host: string = '127.0.0.1') => {
   // Refuse a public-origin config before anything is opened or bound: `serve`
   // has no authentication yet, so the setting that makes a public bind usable
@@ -1956,12 +1998,40 @@ export const createServer = async (port: number, host: string = '127.0.0.1') => 
         // configured GITNEXUS_PUBLIC_ORIGIN — other LAN devices are NOT
         // trusted). We only require an absolute path here and
         // let the analyze worker surface a clear error if it does not exist.
-        // (We do NOT realpath/stat the path in-route: that would be a
-        // user-controlled filesystem read — CodeQL js/path-injection — for no
-        // security gain.)
+        // (We do NOT realpath/stat the path in-route by default: that would be
+        // a user-controlled filesystem read — CodeQL js/path-injection — for no
+        // security gain. checkAnalyzeRoot does so only when GITNEXUS_ANALYZE_ROOT
+        // is set, and only after a lexical check that the path is under it.)
         if (repoLocalPath && !path.isAbsolute(repoLocalPath)) {
           res.status(400).json({ error: '"path" must be an absolute path' });
           return;
+        }
+        if (repoLocalPath) {
+          const rootError = await checkAnalyzeRoot(repoLocalPath);
+          if (rootError) {
+            res.status(rootError.status).json({ error: rootError.error });
+            return;
+          }
+        }
+        // The spec inputs are files the analyzer reads too, resolved against the
+        // repo, so they get the same check from there. A repo cloned from "url"
+        // does not exist yet and its contents (symlinks included) are the
+        // caller's, so spec inputs are refused there rather than half-checked.
+        for (const [field, specPath] of [
+          ['springActuatorPath', springActuatorPath],
+          ['asyncApiSpecPath', asyncApiSpecPath],
+        ] as const) {
+          if (specPath === undefined || !process.env[ANALYZE_ROOT_ENV]?.trim()) continue;
+          const rootError = repoLocalPath
+            ? await checkAnalyzeRoot(path.resolve(repoLocalPath, specPath), field)
+            : {
+                status: 403,
+                error: `"${field}" needs a local "path" when ${ANALYZE_ROOT_ENV} is set`,
+              };
+          if (rootError) {
+            res.status(rootError.status).json({ error: rootError.error });
+            return;
+          }
         }
 
         const job = jobManager.createJob({
