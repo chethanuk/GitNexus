@@ -9,7 +9,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { checkAnalyzeRoot } from '../../src/server/api.js';
+import { checkAnalyzeRoot, isPathWithin } from '../../src/server/api.js';
 
 describe('checkAnalyzeRoot', () => {
   let tmpDir = '';
@@ -28,12 +28,19 @@ describe('checkAnalyzeRoot', () => {
   it.each([
     { name: 'no root is configured', setting: () => undefined },
     { name: 'the root is blank', setting: () => '   ' },
+  ])('skips the check when $name', async ({ setting }) => {
+    expect(await checkAnalyzeRoot(path.join(root, 'repo'), 'path', setting())).toBeNull();
+  });
+
+  it.each([
     { name: 'the target is the root itself', setting: () => root, target: () => root },
     { name: 'the root has a trailing separator', setting: () => root + path.sep },
     { name: 'the root is the filesystem root', setting: () => path.parse(root).root },
   ])('allows the target when $name', async ({ setting, target }) => {
     const localPath = target ? target() : path.join(root, 'repo');
-    expect(await checkAnalyzeRoot(localPath, 'path', setting())).toBeNull();
+    expect(await checkAnalyzeRoot(localPath, 'path', setting())).toEqual({
+      realPath: fs.realpathSync(localPath),
+    });
   });
 
   it.each([
@@ -53,10 +60,82 @@ describe('checkAnalyzeRoot', () => {
     expect(await checkAnalyzeRoot(localPath, 'path', setting())).toEqual(expected);
   });
 
+  it('resolves an in-root symlink to its target so the job analyzes what was checked', async () => {
+    const link = path.join(root, 'alias');
+    fs.symlinkSync(path.join(root, 'repo'), link, 'dir');
+    expect(await checkAnalyzeRoot(link, 'path', root)).toEqual({
+      realPath: fs.realpathSync(path.join(root, 'repo')),
+    });
+  });
+
   it('names the request field in the error', async () => {
     expect(await checkAnalyzeRoot(tmpDir, 'asyncApiSpecPath', root)).toEqual({
       status: 403,
       error: '"asyncApiSpecPath" is outside GITNEXUS_ANALYZE_ROOT',
     });
+  });
+});
+
+describe('isPathWithin', () => {
+  it.each([
+    {
+      name: 'win32: a child cased differently from the root',
+      p: path.win32,
+      root: 'C:\\Repos',
+      target: 'c:\\repos\\app',
+      within: true,
+    },
+    {
+      name: 'win32: the root itself cased differently',
+      p: path.win32,
+      root: 'C:\\Repos',
+      target: 'C:\\REPOS',
+      within: true,
+    },
+    {
+      name: 'win32: a sibling sharing the prefix',
+      p: path.win32,
+      root: 'C:\\Repos',
+      target: 'c:\\repos-evil',
+      within: false,
+    },
+    {
+      name: 'win32: another drive',
+      p: path.win32,
+      root: 'C:\\Repos',
+      target: 'D:\\Repos\\app',
+      within: false,
+    },
+    {
+      name: 'posix: a sibling sharing the prefix',
+      p: path.posix,
+      root: '/root',
+      target: '/root-evil',
+      within: false,
+    },
+    { name: 'posix: a parent', p: path.posix, root: '/root/a', target: '/root', within: false },
+    {
+      name: 'posix: a child cased differently',
+      p: path.posix,
+      root: '/root',
+      target: '/ROOT/app',
+      within: false,
+    },
+    {
+      name: 'posix: a child whose name starts with ..',
+      p: path.posix,
+      root: '/root',
+      target: '/root/..cache',
+      within: true,
+    },
+    {
+      name: 'posix: the filesystem root as root',
+      p: path.posix,
+      root: '/',
+      target: '/srv/app',
+      within: true,
+    },
+  ])('$name -> $within', ({ p, root, target, within }) => {
+    expect(isPathWithin(root, target, p)).toBe(within);
   });
 });

@@ -104,6 +104,7 @@ describeBlock('POST /api/analyze with GITNEXUS_ANALYZE_ROOT (real server)', () =
       fs.mkdirSync(dir, { recursive: true });
     }
     fs.symlinkSync(outside, path.join(root, 'escape'), 'dir');
+    fs.symlinkSync(path.join(root, 'repo'), path.join(root, 'alias'), 'dir');
 
     proc = spawn(
       process.execPath,
@@ -200,9 +201,13 @@ describeBlock('POST /api/analyze with GITNEXUS_ANALYZE_ROOT (real server)', () =
     expect(JSON.parse(body).error).toContain('does not exist');
   });
 
-  it('accepts a directory inside the root', async () => {
-    const { status, body } = await postAnalyze(port, { path: path.join(root, 'repo') });
+  it('accepts an in-root symlink and queues the job on its resolved target', async () => {
+    const { status, body } = await postAnalyze(port, { path: path.join(root, 'alias') });
     expect(status).toBe(202);
-    expect(JSON.parse(body).jobId).toEqual(expect.any(String));
+    const { jobId } = JSON.parse(body);
+    // The job's repo name comes from the path it was queued with, so it reads
+    // "repo" (the validated realpath) rather than "alias" (the request).
+    const job = await httpJson(port, 'GET', `/api/analyze/${jobId}`);
+    expect(JSON.parse(job.body).repoName).toBe('repo');
   });
 });
