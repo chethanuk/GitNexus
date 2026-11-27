@@ -135,6 +135,39 @@ describe('embedding sidecar client', () => {
     });
   });
 
+  it('accepts a forced GPU device that the sidecar fell back to CPU for', async () => {
+    const { ensureEmbeddingSidecar } =
+      await import('../../src/core/embeddings/embedding-sidecar-client.js');
+    // The fake sidecar answers every init with cpu, like a dml probe mismatch.
+    await expect(ensureEmbeddingSidecar({ forceDevice: 'dml' })).resolves.toEqual({
+      device: 'cpu',
+    });
+    await expect(ensureEmbeddingSidecar({ forceDevice: 'dml' })).resolves.toEqual({
+      device: 'cpu',
+    });
+    await expect(ensureEmbeddingSidecar({ forceDevice: 'cpu' })).resolves.toEqual({
+      device: 'cpu',
+    });
+    await expect(ensureEmbeddingSidecar({ forceDevice: 'cuda' })).rejects.toThrow(
+      'Embedding sidecar already initialized on cpu; cannot switch to cuda',
+    );
+    expect(forkMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('accepts a forced device matching a configured device that fell back to CPU', async () => {
+    const { ensureEmbeddingSidecar } =
+      await import('../../src/core/embeddings/embedding-sidecar-client.js');
+    await expect(ensureEmbeddingSidecar({ embeddingConfig: { device: 'dml' } })).resolves.toEqual({
+      device: 'cpu',
+    });
+    await expect(ensureEmbeddingSidecar({ forceDevice: 'dml' })).resolves.toEqual({
+      device: 'cpu',
+    });
+    await expect(ensureEmbeddingSidecar({ forceDevice: 'cuda' })).rejects.toThrow(
+      'Embedding sidecar already initialized on cpu; cannot switch to cuda',
+    );
+  });
+
   it('forks once for two batches', async () => {
     const { sidecarEmbedBatch } =
       await import('../../src/core/embeddings/embedding-sidecar-client.js');
