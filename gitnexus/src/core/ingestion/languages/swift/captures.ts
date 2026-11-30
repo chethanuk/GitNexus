@@ -471,6 +471,7 @@ export function emitSwiftScopeCaptures(
   // legacy heritage-capture leg (removed in #942), which the worker pipeline
   // drops for registry-primary languages (issue #1951).
   out.push(...synthesizeSwiftInheritanceReferences(tree.rootNode));
+  out.push(...synthesizeSwiftPropertyWrapperTypeReferences(tree.rootNode));
   out.push(...synthesizeCallableFlowCaptures(tree.rootNode, SWIFT_CALLABLE_CAPTURE_OPTIONS));
 
   return out;
@@ -510,6 +511,96 @@ function synthesizeSwiftInheritanceReferences(root: SyntaxNode): CaptureMatch[] 
         '@reference.inherits': nodeToCapture('@reference.inherits', child),
         '@reference.name': nodeToCapture('@reference.name', nameNode),
       });
+    }
+  });
+  return out;
+}
+
+/** SwiftUI wrappers whose USES target is the property's own annotated type. */
+const SWIFTUI_OBJECT_WRAPPERS = new Set(['EnvironmentObject', 'StateObject', 'ObservedObject']);
+
+/**
+ * Synthesize `@reference.type` captures (USES edges) for SwiftUI / SwiftData
+ * property wrappers that name a model or service type:
+ *   `@Environment(Svc.self) var svc`      → Svc (the property has no type)
+ *   `@Query var products: [Product]`      → Product (array element type)
+ *   `@EnvironmentObject var vm: VM`       → VM (also `@StateObject`, `@ObservedObject`)
+ * Qualified forms (`Models.Svc.self`, `[Models.Product]`, `@SwiftUI.Environment`),
+ * `[T]?`, `[T]!` and `Array<T>` resolve to the same bare name. Key-path
+ * environment values (`@Environment(\.colorScheme)`) name no type and emit
+ * nothing. One edge per type per property declaration.
+ * Wrappers only match in files that import their module (SwiftData for
+ * `@Query`, SwiftUI for the rest), so a same-named user wrapper elsewhere is
+ * ignored.
+ * shortcut: a user-defined `@Query` / `@Environment` in a file that also imports
+ * SwiftData / SwiftUI still matches, and an un-annotated
+ * `@Query(FetchDescriptor<T>())` or `@StateObject var vm = VM()` emits nothing.
+ * Upgrade if either shows up in real projects.
+ */
+function synthesizeSwiftPropertyWrapperTypeReferences(root: SyntaxNode): CaptureMatch[] {
+  const imported = new Set<string>();
+  for (const child of root.namedChildren) {
+    if (child?.type !== 'import_declaration') continue;
+    const module = child.namedChildren.find((c) => c?.type === 'identifier')?.firstNamedChild;
+    if (module != null) imported.add(module.text);
+  }
+  const hasSwiftUI = imported.has('SwiftUI');
+  const hasSwiftData = imported.has('SwiftData');
+  if (!hasSwiftUI && !hasSwiftData) return [];
+
+  const out: CaptureMatch[] = [];
+  walkNamedTree(root, (node) => {
+    if (node.type !== 'property_declaration') return;
+    const modifiers = node.namedChildren.find((c) => c?.type === 'modifiers');
+    if (modifiers === undefined || modifiers === null) return;
+    const seen = new Set<string>();
+    const push = (nameNode: SyntaxNode | null | undefined) => {
+      if (nameNode == null || seen.has(nameNode.text)) return;
+      seen.add(nameNode.text);
+      out.push({
+        '@reference.type': nodeToCapture('@reference.type', nameNode),
+        '@reference.name': nodeToCapture('@reference.name', nameNode),
+      });
+    };
+    // `[T]!` and `[T]??` parse to the same node as `[T]` / `[T]?`; the loop covers nesting.
+    let annotated = node.namedChildren
+      .find((c) => c?.type === 'type_annotation')
+      ?.childForFieldName('name');
+    while (annotated?.type === 'optional_type') annotated = annotated.childForFieldName('wrapped');
+    for (const attr of modifiers.namedChildren) {
+      if (attr === null || attr.type !== 'attribute') continue;
+      const wrapper = attr.firstNamedChild;
+      if (wrapper === null || wrapper.type !== 'user_type') continue;
+      const wrapperName = swiftQualifiedBaseTail(wrapper)?.text;
+      if (wrapperName === 'Environment' && hasSwiftUI) {
+        // `Svc.self` parses as navigation_expression(target: simple_identifier, suffix: self);
+        // `Models.Svc.self` nests the target one level, so its own suffix is the type name.
+        for (const arg of attr.namedChildren) {
+          if (arg?.type !== 'navigation_expression') continue;
+          if (arg.childForFieldName('suffix')?.childForFieldName('suffix')?.text !== 'self')
+            continue;
+          const target = arg.childForFieldName('target');
+          const typeName =
+            target?.type === 'navigation_expression'
+              ? target.childForFieldName('suffix')?.childForFieldName('suffix')
+              : target;
+          if (typeName?.type === 'simple_identifier') push(typeName);
+        }
+      } else if (wrapperName !== undefined && SWIFTUI_OBJECT_WRAPPERS.has(wrapperName)) {
+        if (hasSwiftUI && annotated != null) push(swiftBaseTypeIdentifier(annotated));
+      } else if (wrapperName === 'Query' && hasSwiftData) {
+        // `[T]` (array_type) or `Array<T>` (user_type with type_arguments).
+        let element: SyntaxNode | null | undefined;
+        if (annotated?.type === 'array_type') element = annotated.childForFieldName('name');
+        else if (
+          annotated?.type === 'user_type' &&
+          swiftQualifiedBaseTail(annotated)?.text === 'Array'
+        )
+          element = annotated.namedChildren.find(
+            (c) => c?.type === 'type_arguments',
+          )?.firstNamedChild;
+        if (element != null) push(swiftBaseTypeIdentifier(element));
+      }
     }
   });
   return out;
