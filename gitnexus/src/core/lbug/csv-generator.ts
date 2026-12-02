@@ -25,6 +25,7 @@ import { parseTruthyEnv } from '../ingestion/utils/env.js';
 import { SYMBOL_NODE_LABELS } from '../ingestion/utils/symbol-labels.js';
 import { applyCjkSegmentationIfEnabled } from '../search/cjk-segmentation.js';
 import { isNotebookPath, notebookPythonSnippet } from '../ingestion/ipynb-extractor.js';
+import { decodeFileBytes } from '../ingestion/filesystem-walker.js';
 
 /** Computed once — `RELATION_SCHEMA` is a static template literal. Exported so
  *  the streamed sinks (`GraphEmitSink`, `PdgEmitSink`) share this parse
@@ -229,7 +230,7 @@ class FileContentCache {
     }
     try {
       const fullPath = path.join(this.repoPath, relativePath);
-      const content = await fs.readFile(fullPath, 'utf-8');
+      const content = decodeFileBytes(await fs.readFile(fullPath));
       const prepared: PreparedFileContent = {
         content,
         lines: content.split('\n'),
