@@ -1598,6 +1598,9 @@ export const JAVA_QUERIES = `
   declarator: (variable_declarator
     name: (identifier) @name)) @definition.property
 
+; Enum constants are implicit static final fields of the enum
+(enum_constant name: (identifier) @name @definition.property)
+
 ; Imports - capture any import declaration child as source
 (import_declaration (_) @import.source) @import
 
@@ -1841,6 +1844,10 @@ export const CPP_QUERIES = `
 (declaration declarator: (function_declarator declarator: (identifier) @name)) @definition.function
 (declaration declarator: (function_declarator declarator: (operator_name) @name)) @definition.function
 (declaration declarator: (pointer_declarator declarator: (function_declarator declarator: (identifier) @name))) @definition.function
+(declaration declarator: (reference_declarator (function_declarator declarator: (identifier) @name))) @definition.function
+; Functions returning a reference to a pointer: T*& f()
+(function_definition declarator: (pointer_declarator declarator: (reference_declarator (function_declarator declarator: (identifier) @name)))) @definition.function
+(declaration declarator: (pointer_declarator declarator: (reference_declarator (function_declarator declarator: (identifier) @name)))) @definition.function
 (declaration declarator: (reference_declarator (function_declarator declarator: (operator_name) @name))) @definition.function
 
 ; Class/struct data member fields (Address address; int count;)
